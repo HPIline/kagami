@@ -162,7 +162,14 @@ float LoadPreviousLuma(int2 p)
 
 // Levels of the shading-change pyramid, half resolution and down: one texture each.
 int2 GetSPDMipDimensions(uint level) { return max(MaxRenderSize() >> int(level + 1), int2(1)); }
-float2 SampleSPDMipLevel(float2 uv, uint level) { return sampleClamped(gParams.shadingPyramid[level], uv).xy; }
+float2 SampleSPDMipLevel(float2 uv, uint level)
+{
+    // Index gParams.shadingPyramid with constant indices: Intel Windows driver 32.0.101.9261
+    // hits VK_ERROR_DEVICE_LOST in fsr3_shading on dynamic PushConstant OpAccessChain (#231).
+    uint slot = level == 0 ? gParams.shadingPyramid[0]
+                           : (level == 1 ? gParams.shadingPyramid[1] : gParams.shadingPyramid[2]);
+    return sampleClamped(slot, uv).xy;
+}
 void StorePyramid(int2 p, float2 v, uint level)
 {
     if (inside(p, GetSPDMipDimensions(level)))

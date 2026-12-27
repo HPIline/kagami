@@ -31,8 +31,8 @@ are set from the first measurement of the milestone that builds them and then fr
 | `encodeMain` composites nothing: "Mirror-0 has no UI target" (`output.slang`) | Stage 7 `UIColorAndAlpha` composited in linear light before the single encode (§2) |
 | `PaperWhiteNits` fixed at 203 (rendering.md §10.3) | A `FrameTarget` field, 203 by default (§2.2) |
 | `TextEvent` carries ≤ 4 bytes of committed UTF-8; no preedit | `text-input-v3` / IMM32 preedit and commit events (§5) |
-| No retained UI, no debug overlay | Retained UI layer (§6) and a Dear ImGui overlay in dev builds (§7) |
-| The RHI draws only mesh tasks (`drawMeshTasks`) | Unchanged: UI and ImGui geometry are emitted by mesh shaders (§3.2) |
+| No retained UI, no debug overlay | Retained UI layer (§6) and a debug panel in dev builds (§7) |
+| The RHI draws only mesh tasks (`drawMeshTasks`) | Unchanged: UI geometry is emitted by mesh shaders (§3.2) |
 
 ## 2. Frame Integration (Stages 7 and 8)
 
@@ -131,10 +131,15 @@ UiQuad (48 B)
 | `rounded` | border width inside the edge; 0 fills the shape |
 | `msdf` | unused; the shader derives the distance range from the quad's texel density |
 | `sdf` | outline or shadow: edge offset in pixels (the A-channel true SDF) |
+| `shadow` | unused; `uv0` = corner radius and sigma of a Gaussian blur, the quad reaches three sigma past the shape |
+| `line` | width; `uv0` and `uv1` are the ends, which are round |
+| `gradient` | corner radius; `color` is the color at the top left, and `uv0` and `uv1.x` hold the other three as numbers `0xRRGGBB` |
 
-One quad has one color. A bordered rounded box is two quads (fill, then border), and outlined or
+One quad has one color, except a `gradient`, which mixes its four as encoded values, as color pickers
+expect. A bordered rounded box is two quads (fill, then border), and outlined or
 shadowed text is drawn as its `sdf` quads first, then its `msdf` quads, so no quad needs a second
-color. Gradients are not a primitive; they come from images.
+color. `setGroup()` moves and fades the quads added after it,
+each on its own, so overlapping quads of a fading group show through each other.
 
 Quads are drawn in submission order (painter's algorithm), so there is no depth. Clip rectangles
 live in a per-frame array, and the pixel shader discards outside them with analytic coverage on
@@ -145,8 +150,7 @@ fractional edges. Rounded rectangles use an exact SDF.
 `ui_quads` is one mesh-shader draw per frame. Each workgroup takes 32 quads and emits 128
 vertices and 64 triangles, so the RHI gains no vertex-input draw. Quads and clip rectangles come from
 one upload buffer per frame in flight by buffer device address; it grows to the largest frame. All
-textures are bindless, so the whole UI is one draw (up to 2,097,120 quads, the mesh-workgroup limit). Dear
-ImGui's triangle lists (§7) use a second mesh shader in a pass of their own.
+textures are bindless, so the whole UI is one draw (up to 2,097,120 quads, the mesh-workgroup limit).
 
 ### 3.3 Images
 
@@ -161,7 +165,7 @@ existing KTX2 path and kept fully resident; Phase 7b streaming does not apply to
 - `copyBufferToTextureRegion(buffer, offset, texture, mip, x, y, width, height)` for new glyph
   images.
 
-Nothing else: UI and ImGui draw with mesh shaders, which the RHI already supports.
+Nothing else: the UI draws with mesh shaders, which the RHI already supports.
 
 ## 4. Text
 
@@ -252,6 +256,12 @@ the window makes them from `wl_keyboard.repeat_info`, on Win32 they are the repe
 `WM_CHAR`. Text fields and sliders act on it; the action map ignores it. On Wayland the text
 of a key goes through the compose table of the locale, for dead keys without an input method.
 
+A `KeyEvent` names the key by its place (`key`), which is what games bind, and by its label in the
+user's layout (`label`), which is what shortcuts mean: Ctrl+Z is the key labelled Z on a German keyboard too.
+Keys of a layout without Latin letters keep the label of their place. A press in `MouseButtonEvent` counts
+its clicks: within the time and distance set in Windows, or 400 ms and 4 logical pixels on Wayland,
+which has no such setting.
+
 ### 5.2 Wayland (`text-input-unstable-v3`)
 
 `text-input-unstable-v3.xml` ships in every wayland-protocols release the build accepts (≥ 1.32);
@@ -313,6 +323,20 @@ The TSF tests act as a text service on the window's thread. On Windows they cove
 positions and compositions; Wine's framework has neither views nor compositions, so there they cover
 inserted text and focus. No test types through an installed input method.
 
+### 5.4 Clipboard and pointer shapes
+
+`Window::setClipboard()` puts UTF-8 text on the clipboard. `Window::requestPaste()` asks for its text, and a
+`PasteEvent` brings it with LF line ends; nothing comes if the clipboard holds no text. The answer is an event because
+on Wayland another program has to send it.
+- **Wayland**: `wl_data_device` from the core protocol. Copies and pastes go through pipes, which `pollEvents()`
+  serves without waiting: a transfer without a byte for 2 s ends, a paste over 16 MiB or not in UTF-8 is dropped.
+  The window answers its own paste itself. The text leaves the clipboard when the program ends, unless the desktop
+  keeps it. Drops of files are not taken yet (ED0c).
+- **Win32**: `CF_UNICODETEXT`; the event is there at the next `pollEvents()`.
+
+`Window::setCursor()` picks a shape of the system's theme, on Wayland through `wp_cursor_shape_v1`. Without that protocol the
+shape stays that of the compositor.
+
 ## 6. Retained UI
 
 ### 6.1 Split across layers
@@ -335,7 +359,12 @@ mirrored.
 Units are logical pixels times the window's content scale (`ResizeEvent::scale`). Snapping to
 whole pixels happens after scaling, so 1 px borders stay sharp.
 
-A node that is not `shown` takes no space and no input and draws nothing. The root is always shown.
+A node that is not `shown` takes no space and no input and draws nothing. The root is always shown. A node that
+is not `enabled` keeps its place, but it and everything in it are dim and take neither focus nor input.
+
+**Long lists**: a `list` lays out the rows in view only. With `setRowCount()` it needs nodes for no others
+either: `rowsInView()` tells which rows to have, `setRows()` says which child stands in which row, and
+`revealRow()` scrolls to one. `setOrder()` puts the children of any node into another order without new nodes.
 
 **Bindings** refresh every frame: `text` of a string or a number, `value` of a toggle or
 slider, and `shown`, which hides the node while the value is 0. Their `source` is a component field
@@ -344,10 +373,40 @@ the world, such as settings.
 
 ### 6.3 Input
 
-- **Pointer**: hit test in reverse paint order; hover, press and release with capture.
+- **Pointer**: hit test in reverse paint order; hover, press and release with capture. A button with a `drag`
+  (to the side, up and down, or both ways) reports its drags once the pointer has moved 3 logical pixels, and then no click.
+  An `area` button reports the point of the pointer in it from the press on, for example for a color.
+  Buttons report double clicks after both clicks. A right click goes to the nearest node with
+  `contextMenu`.
+- **Drag and drop**: a button `carries` a kind of thing, and a node `accepts` one. The button reports
+  `CarryStart` and `DragEnd`, and between them the node under the pointer reports `Drop` with the id of the button.
+  The target has a ring; without one the pointer says that a drop does nothing. Escape gives up.
+- **Popups**: `openPopup()` shows a hidden child of the root above the rest. It stands below or beside an
+  anchor, at the pointer, or fills the window; it changes sides where it has no room, and closes with its anchor.
+  A `scroll` node takes the size of its content, up to the window.
+  - *Menu*: a press beside it, Escape, the East button of a gamepad or a change of the window closes it.
+    The press does nothing more, unless it is on another button. Menus open above each other;
+    a press on the item that one stands beside keeps it open.
+  - *Dialog*: keeps the pointer and the keys from everything below it until it closes.
+  - *Hint*: takes no input.
+
+  Menus and dialogs hold the focus and give it back.
+- **Scroll bar**: a `list` or `scroll` node with a `thumb` color shows one while its content is longer. Its thumb
+  can be dragged, and a press beside it moves it there.
 - **Keyboard**: one focused node. Tab and Shift+Tab move in document order, and the arrow keys as the
   buttons of a gamepad do, once a node has the focus. Text fields consume
-  text and IME events (§5) and, while focused, every key except Escape and F1–F12.
+  text and IME events (§5) and, while focused, every key except Escape and F1–F12. Shift with a caret key or a
+  drag of the pointer selects, Ctrl+A selects all, and what is typed replaces the selection. Ctrl+C, X and V copy,
+  cut and paste; a password is never copied, and line ends become spaces. Ctrl+Z undoes, Ctrl+Y or
+  Ctrl+Shift+Z redoes, up to 100 steps; typing without a move of the caret is one step. A double click selects
+  a word, a third click all.
+- **Lists with `keys`**: a `list` or `scroll` node can hold the focus for the buttons and toggles in it. It reports the arrow
+  keys, Page Up and Down, Home and End as `Key`, and Enter or Space as `Activate`; Tab passes its rows.
+- **Shortcuts**: `addShortcut()` names a key by its label, with exactly its modifiers; AltGr is none, since it types.
+  A focused text field edits and types first, and open menus and dialogs hold shortcuts back.
+- **Window**: once a frame `UiTree::sync()` hands the window the text input state (§5.1), copied text, the wish to paste
+  and the shape of the pointer: a text cursor over text fields, an arrow over buttons that drag, in the direction in which they do. A paste
+  whose field has lost the focus meanwhile is dropped.
 - **Gamepad**: spatial navigation picks the nearest focusable node in the pressed direction,
   weighted by alignment. A node may name explicit neighbors. Left and right move a focused slider.
 - UI input is routed before gameplay actions. A consumed event does not reach the `ActionMapper`.
@@ -373,7 +432,16 @@ rectangle draw nothing; lists only visit visible rows.
 - **Look**: each kind has a built-in dark look. `UiPaint` (`paint` in a document: `fill`, `border`,
   `accent` as `#RRGGBB[AA]`, `radius`, `borderWidth`) overrides parts of it, and `textColor` and
   `textSize` set the text. Hover lightens the fill, press darkens it, and the focused node gets a ring
-  in its accent color. There is no theme object until a second theme needs one.
+  in its accent color, with a gap that keeps it apart from a fill of the same color. There is no theme
+  object until a second theme needs one. A tool can keep that ring for the keyboard
+  (`setPointerFocusRing(false)`); a text field then shows its focus by its border.
+- **Shadows and icons**: a node may cast a blurred shadow. Icons are lines, frames and boxes on a 16-unit grid in
+  the text color of their node (`UiIcon`), so they need no asset and are sharp at any scale.
+- **Gradients and plots**: `UiPaint::gradient` gives a node four corner colors in place of its fill. `setPlots()` draws
+  lines through a row of values over the fill, with gaps where a value is NaN.
+- **Transitions**: with a `transition`, hover, press, a toggle and the appearance of a node take that many seconds.
+  The owner calls `advance()` before it draws; false means that the last quads are still right, so an idle
+  UI records none. Without that call nothing fades.
 - **Images**: a node names an image of the batcher's `ImageStore` (§3.3); an unknown name shows as
   magenta. With a `slice`, the borders keep their size, as many logical pixels wide as they have
   pixels, and the rest stretches between them. The nine quads meet at whole pixels, and the stretched
@@ -391,8 +459,8 @@ application does so yet; the tests do.
 
 - **`ui_describe`** (Perception) returns every node in document order: `id`, `parent`, `kind`, `text`,
   `value`, `visible` and `rect`, plus the `focused` node. Rectangles are framebuffer pixels of the
-  last layout, and a node that was not laid out (a list row scrolled away) has none. A password field
-  reports `"password": true` and never its text or length.
+  last layout, and a node that was not laid out (a list row scrolled away) has none. A disabled node
+  reports `"disabled": true`. A password field reports `"password": true` and never its text or length.
 - **`ui_activate`** (SceneEdit) focuses a node and presses it, as gamepad South would: it clicks a
   button, flips a toggle or submits a text field. It refuses any other kind, and any node outside its
   clip rectangles. It does not test whether another node covers it. Sliders, typing and scrolling
@@ -405,37 +473,40 @@ application does so yet; the tests do.
 
 ### 6.7 Editor trial (Phase 12, ED0a)
 
-The first trial will place a menu, an outliner and an inspector over Mirror-0 using the retained
-tree and the existing linear-light composite. Check Chinese preedit, candidate placement and commit
-in a field, paper white on an HDR10 display and quad reuse while idle. The owner reviews the look
-and interaction before ED0b starts. See [RFC 0006 §5.2](rfc/0006-editor.md#52-trial-first-ed0a).
+Run `kagami_mirror0 --editor-trial` in a non-shipping build. The trial in `apps/editor/` shares the
+window, input events and linear-light overlay path with Mirror-0. It pauses simulation and replaces
+the F3 panel. Offscreen rendering, MCP and sequence playback are unavailable during the trial.
+The interface is Chinese when the locale is. Its components come from `apps/common/widgets/` (RFC 0006 §5.1), and
+*View > Component gallery*, *View > Data components* and *View > Docking* show them all.
 
-## 7. Dear ImGui Debug Overlay
+- **Work view and full view**: F4 changes between docked panels and floating ones over the whole scene.
+- **Docking**: in the work view a panel moves by its tab: into another group, beside a group or the scene, to an edge of the
+  window, or over the scene, where it floats. A colored area shows the place first, and Escape gives up. The gaps between
+  panels resize them. *View > Reset the panels* brings the first layout back. The layout is not kept over a restart yet
+  (ED0c); `DockLayout::save()` and `parse()` turn it into text and back.
+- **Outliner**: rows by kind, a filter by name.
+- **Inspector**: transform and light of the selection. Drag a number to the side, with Shift for a tenth and Ctrl for ten
+  times the speed, or click it to type; Enter takes the number, Escape does not. Edits go to the world as commands
+  and are lost at exit; the *Object* menu reverts them. `FrameBuilder::keepHistory()` marks them as
+  motion, so the image stays clean during a drag.
+- **Exposure** affects only the preview camera.
 
-Phase 12 replaces this overlay with components of the retained UI and removes Dear ImGui ([RFC 0006 §5.3](./rfc/0006-editor.md#53-dear-imgui-leaves)). Until then this section holds.
+To check IME, compose Chinese in the filter, check the preedit and candidate position, then commit and clear it. For
+the HDR check, add `--hdr`, confirm HDR10 output and compare UI white with paper white. See
+[RFC 0006 §5.2](rfc/0006-editor.md#52-trial-first-ed0a) for the acceptance criteria.
 
-- Pinned Dear ImGui 1.93.1 (MIT, approved 2026-12-15), private to a `kagami_debug_overlay`
-  target. The CMake option `KAGAMI_DEBUG_OVERLAY` defaults to ON unless `CMAKE_BUILD_TYPE` is
-  `Release`, so every non-release preset (dev, gcc-dev, asan, tsan, msvc-dev, mingw-cross,
-  profile) builds it without editing `CMakePresets.json`. With it OFF, the target, its sources and
-  the ImGui sources are not compiled.
-- The backend lives in `engine/render_2d/src/debug_overlay/`. `kagami_add_module` globs `src/`
-  recursively, so it excludes that directory the same way it excludes `src/win32/` and
-  `src/linux/`, and the overlay target adds it back.
-- **Drawing**: `DebugOverlay::record()` adds a Stage 7 pass that clears `UIColorAndAlpha` or keeps the
-  UI already in it. `ui_triangles` is one mesh draw per ImGui draw command, with 42 triangles per
-  workgroup; the fragment shader discards outside the command's clip rectangle. Colors are decoded
-  from sRGB and blended in linear light like the UI, without the text weight remap, so overlay text
-  looks slightly bolder than in other ImGui applications. The font atlas is created, updated and
-  destroyed as ImGui asks, so a new content scale re-renders its glyphs.
-- **Input**: `push()` maps platform events to ImGui and reports the presses, scrolls and text its
-  windows take. Releases and pointer motion always pass on to the application, so nothing stays
-  held. ImGui text fields go through `setTextInput`; they show no preedit, only committed text.
-- **Interface**: the public header contains no ImGui types. It offers the widgets its users need:
-  windows, sections, text, two-column tables, line graphs and a text field. ImGui's files, shell
-  commands and demo windows are compiled out.
-- Apps guard overlay use with `#if KAGAMI_DEBUG_OVERLAY`. The first user is Mirror-0: in a window, F3
-  shows frame times, GPU passes (with a name filter), memory and the Phase 7b residency counters.
+## 7. Debug Panel
+
+In a window of Mirror-0, F3 shows frame times, GPU passes, memory and the residency of streamed resources
+(`apps/mirror0/debug_panel.*`). It replaced a Dear ImGui overlay in Phase 12 ([RFC 0006 §5.3](./rfc/0006-editor.md#53-dear-imgui-leaves)).
+
+- It is a panel of the components in `apps/common/widgets/` (RFC 0006 §5.1): it floats, moves by its header, resizes, and
+  docks at the sides of the window. Its graph follows every frame. The table below it changes four times a second, so that one
+  can read it, folds its sections and filters them by name.
+- **Input**: presses, the wheel and typed text over the panel do not reach the viewer; releases always do, so nothing stays held.
+- The CMake option `KAGAMI_DEBUG_OVERLAY` defaults to ON unless `CMAKE_BUILD_TYPE` is `Release`. With it OFF, the panel is not
+  compiled.
+- `app::UiOverlay` (`apps/common/`) draws the panel and the editor trial over the frame.
 
 ## 8. Gates
 
@@ -448,8 +519,10 @@ a private headless compositor, never the live desktop.
 | G-text | Latin 12/16/32 px, CJK 12/14/24 px (dense characters included), Arabic, Hebrew, mixed-direction paragraphs, white on black and black on white | against a CPU 16×16-supersampled rasterization of the `hb-draw` outlines: geometry, with the coverage remap inverted and blended linearly: mean FLIP over the inked pixels ≤ 0.06 (measured 0.015–0.055); weight, with the remap: mean stem coverage within 5 % of the reference blended in sRGB space (measured within 1.3 %) |
 | G-layout | paragraph layout and UAX #14 | `LineBreakTest.txt` passes; bidi line reorder cases; caret and hit-test round trips |
 | G-ime | mock compositor with `zwp_text_input_manager_v3` sending preedit, commit and delete sequences to a window whose frame loop feeds a `text_field`; IMM32 under Wine with injected `WM_IME_*` messages (§5.3) | field contents and caret match the expected sequence; cursor rectangle and surrounding text are sent; commits stop once the text settles. The live Hyprland check is opt-in and was not run |
-| G-ui | layout, hit testing, focus, gamepad navigation, MCP `ui_describe`/`ui_activate`, replay | unit tests pass; a UI-driven replay matches its recorded hashes |
-| G-strip | release build | a CTest in release builds scans every built executable and library with a CMake script (`file(STRINGS)`), so it runs on Linux and MSVC alike: no `ImGui` or `imgui` strings. Other builds run it on the apps, where it must find ImGui |
+| G-clip | mock compositor with `wl_data_device_manager` and `wp_cursor_shape_manager_v1`; the real clipboard and cursor under Wine | a copy larger than a pipe arrives whole; a reader that leaves does not end the process; broken text and an owner that never answers are dropped |
+| G-ui | layout, hit testing, focus, popups, drag and drop, shortcuts, gamepad navigation, MCP `ui_describe`/`ui_activate`, replay | unit tests pass; a UI-driven replay matches its recorded hashes |
+| G-widgets | `apps.widgets`: the component gallery driven by pointer and keys. `widgets_gpu_test.cpp`: its pictures at rest and with open menus, a hint, messages, a dialog and a focused field, at content scale 1, the first two also at 2; docked panels, at rest and while one is carried. `apps.debug_panel` and `debug_panel_gpu_test.cpp` do the same for the debug panel | the values and nodes expected; at most 0.02 % of the pixels have an LDR-FLIP error over 0.1 against `tests/data/goldens/widgets_*.png` (`KAGAMI_UPDATE_GOLDENS=1` rewrites them) |
+| G-strip | release build | a CTest in release builds scans every built executable and library with a CMake script (`file(STRINGS)`), so it runs on Linux and MSVC alike: none has the text that the debug panel logs as it starts. Other builds run it on the viewer, where it must find that text and the one of the editor. Packages of games must have neither ([shipping.md §8](./shipping.md)) |
 | G-budget | `renderer.gpu.perf`: 5,000 rounded quads that cover the frame once and 2,000 glyphs at 24 px, over a lit frame at 1440p, without validation | median GPU time of stages 7+8 ≤ 0.15 ms on RX 7900 XT (measured 0.099: 0.065 for stage 7, 0.034 for stage 8, which takes 0.021 without UI), inside rendering.md §12's 1.3 ms post line plus RFC 0001's 1.5 ms ceiling. Other GPUs report their time until they have a limit |
 | VLM | `ui_gallery_gpu_test.cpp` (opt-in): a settings screen and text specimens over the Mirror-0 room in English, Chinese, Arabic and Hebrew at content scale 1.5, in SDR and as false color of the HDR10 output | no visible artifacts. Passed 2026-12-22, after the first captures showed that boxes ignored the size of their content (§6.2) |
 
@@ -461,12 +534,11 @@ a private headless compositor, never the live desktop.
 | U1 | Atlas upload, MSDF quads, coverage remap, paragraph layout, libunibreak line breaking | G-text, G-layout |
 | U2 | `TextInputEvent`, Wayland `text-input-v3`, Win32 IMM32, mock compositor support; `text_field` | G-ime |
 | U3 | Retained UI tree, layout, input routing, gamepad navigation; runtime documents, bindings, string tables; MCP `ui_describe`/`ui_activate` | G-ui |
-| U4 | Dear ImGui overlay and the release strip check | G-strip |
+| U4 | Dear ImGui overlay (replaced in Phase 12, §7) and the release strip check | G-strip |
 | U5 | Budget, VLM gate, external audit, docs, README | G-budget, VLM |
 
 U0 touches only `encodeMain` and `FrameTarget` in the renderer, so it can land while Phase 7b
-works on Stage 3. U2 (platform) can run in parallel with U1. U4's draw path can too, but its
-ImGui text-input hookup follows U2.
+works on Stage 3. U2 (platform) can run in parallel with U1.
 
 ## 10. Decisions
 
@@ -475,7 +547,7 @@ Signed off by the owner on 2026-12-16. Each can still be reversed before its mil
    (§2.1).
 2. UI is authored in sRGB and composited in linear light with a luminance-based coverage remap
    for text weight (§2.2).
-3. Mesh shaders draw UI and ImGui geometry. The RHI gains no vertex-input draw (§3.2).
+3. Mesh shaders draw UI geometry. The RHI gains no vertex-input draw (§3.2).
 4. Layout is an in-house flexbox subset, with no Yoga dependency (§6.2).
 5. UI interactions enter replay as the actions they produce (§6.4).
 6. IMM32 on Windows in Phase 8, TSF next to it in Phase 10a (§5.3).

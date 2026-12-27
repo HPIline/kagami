@@ -63,6 +63,9 @@ cmake --preset ship && cmake --build --preset ship
 cmake --build build/dev --target kagami_mirror0
 build/dev/apps/kagami_mirror0
 
+# Phase 12 ED0a, windowed trial. Select a scene entity and type in the filter.
+build/dev/apps/kagami_mirror0 --editor-trial
+
 # Offscreen JSON-RPC MCP server on stdin/stdout
 build/dev/apps/kagami_mirror0 --offscreen --mcp
 
@@ -84,11 +87,11 @@ build/dev/apps/kagami_mirror0 --assets build/dev/assets/mirror0
 | `asan` | Linux | Clang Debug + ASan + UBSan |
 | `tsan` | Linux | Clang RelWithDebInfo + TSan |
 | `gcc-dev` | Linux | GCC Debug |
-| `release` | Linux | Clang Release (no Dear ImGui debug overlay) |
+| `release` | Linux | Clang Release (no debug panel) |
 | `profile` | Linux | Clang RelWithDebInfo + Tracy |
 | `mingw-cross` | Linux | MinGW-w64 cross-compile (CPU/Win32 tests run under Wine) |
 | `msvc-dev` | Windows | MSVC Debug |
-| `ship`, `msvc-ship` | Linux, Windows | Standalone player packages (`KAGAMI_SHIPPING=ON`, no tests/ImGui/Tracy/MCP/Slang) |
+| `ship`, `msvc-ship` | Linux, Windows | Standalone player packages (`KAGAMI_SHIPPING=ON`, no tests/debug panel/editor/Tracy/MCP/Slang) |
 
 </details>
 
@@ -178,7 +181,7 @@ Full phase exit criteria, measurements, and audit records live in [docs/roadmap.
 | **Engine v1 Core (Phases 0–10c)** | Foundation, Core/Platform, Vulkan 1.4 RHI, Render Graph, Mirror-0, Schema/ECS/Cooker, Jolt Physics & Replay, MCP v1 & Luau, Full RT Lighting/Denoise/TAAU/HDR, Culling/Cluster LOD/Streaming, Text & UI, Physics Completion, Animation & GPU Skinning, Audio & RT Acoustics, Gameplay Foundations & `kagami_diorama`, Vendor Adapters & Windows Parity, Standalone Shipping Export, Lighting & Denoising in Motion | **Complete** |
 | **Post-10c Engine Extensions** | Orthographic camera ([docs/orthographic.md](./docs/orthographic.md)), stylized toon shading core (S1/S2/S2b/S5/S7 of [RFC 0003](./docs/rfc/0003-stylized-lighting.md)), importance-sampled environment maps, local fog volumes, directional light over flat mirrors ([docs/rendering.md §4.7](./docs/rendering.md#47-directional-light-over-flat-mirrors)), Blender camera track export & linear EXR sequence output | **Complete** |
 | **Phase 11 — Showcase Game** | *Prism Atelier* ([RFC 0004](./docs/rfc/0004-showcase-game.md)): diorama light-routing puzzle game with time-loop echoes (separate repository) | **In progress** |
-| **Phase 12 — Kagami Editor** | Mirror-0 trial of the outliner, inspector and menu using Kagami’s retained UI ([RFC 0006](./docs/rfc/0006-editor.md)) | **Planned · ED0a first** |
+| **Phase 12 — Kagami Editor** | Component library on Kagami’s retained UI, shown by the Mirror-0 trial of the outliner, inspector and menu ([RFC 0006](./docs/rfc/0006-editor.md)) | **ED0b in progress** |
 | **Deferred / Optional** | Engine v2 (Pure 2D, HD-2D sprites, Box2D v3), NVIDIA `VK_NV_low_latency2` & DLSS-FG (awaiting display-attached NVIDIA GPU), Tier 2 GPU simulation, Research Tracks ([RFC 0005](./docs/rfc/0005-neural-denoising.md)) | **Deferred** |
 
 ### Hardware & Platform Verification Matrix
@@ -212,7 +215,7 @@ Full phase exit criteria, measurements, and audit records live in [docs/roadmap.
 - **Geometry, Assets & I/O**: cgltf `v1.15`, meshoptimizer `v1.3` (including `clusterlod.h`), stb (`6b5799b`), yyjson `0.13.0`, xxHash `v0.8.4`, AMD CMP_Core `V4.6.0` (offline cooker only), liburing `2.15` (Linux async I/O)
 - **Simulation, Input & Scripting**: Jolt Physics `v5.7.0`, ozz-animation `0.17.0`, Recast/Detour `1.6.0`, Luau `0.748`, SDL_GameControllerDB (`f95fbc0`)
 - **Audio**: Steam Audio `4.8.1` (DSP sources only), PFFFT (`e0bf595`), libopus `1.6.1`, dr_wav `0.14.6` (cooker only)
-- **Text & UI**: HarfBuzz `15.2.0`, SheenBidi `v3.0.0`, libunibreak `8.0.1`, msdfgen `v1.13.1` (core), Dear ImGui `v1.93.1` (debug overlay only; stripped in release/ship builds)
+- **Text & UI**: HarfBuzz `15.2.0`, SheenBidi `v3.0.0`, libunibreak `8.0.1`, msdfgen `v1.13.1` (core)
 - **Testing & Profiling**: doctest `v2.5.3`, Tracy `v0.15.0` (`profile` preset only)
 - **Adapted Algorithms**: ACES 2.0 Output Transform (`aces-core`), AgX sigmoid (Godot 4.4)
 - **Optional External Vendor SDKs** (never required to build or pass tests): pass `-DKAGAMI_NGX_ROOT=<path>` (Linux DLSS SR/RR), `-DKAGAMI_FSR_SDK_ROOT=<path>` (Windows FSR 4 / FSR-FG), or `-DKAGAMI_XESS_ROOT=<path>` (Windows XeSS SR) at configure time.
@@ -228,7 +231,7 @@ Full phase exit criteria, measurements, and audit records live in [docs/roadmap.
 ├── engine/      # L0–L5: core, platform, shader_lib, rhi, physics, animation, audio, navigation,
 │                #        render_graph, renderer, render_2d, runtime, agent_mcp
 ├── shaders/     # Unified Slang (.slang) pass and kernel modules
-├── apps/        # kagami_diorama gameplay sample, kagami_mirror0 viewer/MCP host, kagami_render_demo diagnostics
+├── apps/        # kagami_diorama gameplay sample, kagami_mirror0 viewer/MCP host, editor/ trial, common/widgets/ components, kagami_render_demo diagnostics
 ├── tools/       # kagami_schemac (schema generator), kagami_cook (asset cooker), kagami_export (packager), blender, denoiser_train
 ├── assets/      # Uncooked sample content (mirror0, acoustics, diorama, HRTF, Noto fonts) & license manifests
 ├── tests/       # Unit, determinism, Slang ABI, policy/layering, Wayland, and headless Vulkan validation suites
@@ -268,7 +271,7 @@ Full phase exit criteria, measurements, and audit records live in [docs/roadmap.
 - [docs/rfc/0003-stylized-lighting.md](./docs/rfc/0003-stylized-lighting.md) — Stylized lighting on the ray-traced path (accepted)
 - [docs/rfc/0004-showcase-game.md](./docs/rfc/0004-showcase-game.md) — Showcase game *Prism Atelier* & Phase 9c gameplay foundations (accepted)
 - [docs/rfc/0005-neural-denoising.md](./docs/rfc/0005-neural-denoising.md) — Learned denoiser research track (draft)
-- [docs/rfc/0006-editor.md](./docs/rfc/0006-editor.md) — Kagami Editor on the engine's own UI (Phase 12, UI and visual direction decided)
+- [docs/rfc/0006-editor.md](./docs/rfc/0006-editor.md) — Kagami Editor on the engine's own UI (Phase 12, ED0a)
 - [docs/render_demo.md](./docs/render_demo.md) — Offscreen diagnostic demo formats and validation usage
 - [docs/tsan-anv.md](./docs/tsan-anv.md) — TSan validation scope and driver-suppression notes
 

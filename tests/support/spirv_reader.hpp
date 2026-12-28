@@ -101,7 +101,7 @@ inline constexpr std::uint32_t kStoragePhysicalStorageBuffer = 5349;
 }
 
 template <typename Fn>
-void forEachInstruction(std::span<const std::uint32_t> words, Fn&& fn) {
+void forEachInstruction(std::span<const std::uint32_t> words, const Fn& fn) {
     REQUIRE(words.size() > 5);
     REQUIRE(words[0] == kMagic);
     for (std::size_t i = 5; i < words.size();) {

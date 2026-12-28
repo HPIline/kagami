@@ -456,8 +456,9 @@ void emitEntryPoint(std::vector<std::uint32_t>& words, std::uint32_t execModel, 
     words.push_back(fnId);
     for (std::size_t i = 0; i < nameWords; ++i) {
         std::uint32_t w = 0;
-        for (std::size_t b = 0; b < 4 && (i * 4 + b) < name.size(); ++b) {
-            w |= static_cast<std::uint32_t>(static_cast<unsigned char>(name[i * 4 + b])) << (b * 8);
+        for (std::size_t b = 0; b < 4 && ((i * 4) + b) < name.size(); ++b) {
+            w |= static_cast<std::uint32_t>(static_cast<unsigned char>(name[(i * 4) + b]))
+                 << (b * 8);
         }
         words.push_back(w);
     }
@@ -529,7 +530,7 @@ TEST_CASE("Driver guard rejects acceleration structure descriptor arrays (#231)"
 
 TEST_CASE(
     "Driver guard rejects stores through chained PhysicalStorageBuffer OpPtrAccessChain (#231)") {
-    auto build = [](bool emitStore, bool chained) {
+    const auto build = [](bool emitStore, bool chained) {
         auto w = makeHeader();
         emitEntryPoint(w, kExecutionModelGLCompute, 1, "pathsMain");
         emit(w, kOpTypeInt, {10, 32, 0});
@@ -561,7 +562,7 @@ TEST_CASE(
 }
 
 TEST_CASE("Driver guard rejects dynamic indices into PushConstant arrays (#231)") {
-    auto build = [](std::uint32_t indexId) {
+    const auto build = [](std::uint32_t indexId) {
         auto w = makeHeader();
         emitEntryPoint(w, kExecutionModelGLCompute, 1, "shadingMain");
         emit(w, kOpTypeInt, {10, 32, 0});
